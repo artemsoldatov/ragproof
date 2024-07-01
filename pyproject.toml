@@ -6,9 +6,11 @@ readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.12"
 dependencies = [
+    "asyncpg>=0.29.0",
     "fastapi>=0.111.0",
     "pydantic>=2.7.4",
     "pydantic-settings>=2.3.4",
+    "sqlalchemy[asyncio]>=2.0.31",
 ]
 
 [build-system]
