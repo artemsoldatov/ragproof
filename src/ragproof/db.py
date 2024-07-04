@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -34,9 +35,25 @@ async def get_session() -> AsyncIterator[AsyncSession]:
 
 
 async def init_db() -> None:
+    """Creates the pgvector extension, the schema, and the retrieval indexes.
+    A production deployment would run Alembic migrations instead; this keeps the
+    demo one command."""
     engine = get_engine()
     async with engine.begin() as conn:
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await conn.run_sync(Base.metadata.create_all)
+        await conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_chunks_embedding ON chunks "
+                "USING hnsw (embedding vector_cosine_ops)"
+            )
+        )
+        await conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_chunks_fts ON chunks "
+                "USING gin (to_tsvector('english', content))"
+            )
+        )
 
 
 async def dispose_db() -> None:
