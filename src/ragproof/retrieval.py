@@ -2,8 +2,10 @@ import re
 import uuid
 from dataclasses import dataclass
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ragproof.config import Settings
 from ragproof.models import Chunk, Document
 from ragproof.providers.embeddings import EmbeddingProvider
 
@@ -59,3 +61,27 @@ async def ingest_document(
         )
     await session.commit()
     return document
+
+
+async def _vector_search(
+    session: AsyncSession, corpus_id: uuid.UUID, query_vec: list[float], k: int
+) -> list[tuple[uuid.UUID, str]]:
+    stmt = (
+        select(Chunk.id, Chunk.content)
+        .where(Chunk.corpus_id == corpus_id)
+        .order_by(Chunk.embedding.cosine_distance(query_vec))
+        .limit(k)
+    )
+    return [(row.id, row.content) for row in (await session.execute(stmt)).all()]
+
+
+async def hybrid_search(
+    session: AsyncSession,
+    corpus_id: uuid.UUID,
+    query: str,
+    embedder: EmbeddingProvider,
+    settings: Settings,
+) -> list[RetrievedChunk]:
+    query_vec = (await embedder.embed([query]))[0]
+    hits = await _vector_search(session, corpus_id, query_vec, settings.top_k_retrieve)
+    return [RetrievedChunk(id=cid, content=content, score=0.0) for cid, content in hits]
