@@ -2,7 +2,7 @@ import re
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ragproof.config import Settings
@@ -75,6 +75,32 @@ async def _vector_search(
     return [(row.id, row.content) for row in (await session.execute(stmt)).all()]
 
 
+async def _lexical_search(
+    session: AsyncSession, corpus_id: uuid.UUID, query: str, k: int
+) -> list[tuple[uuid.UUID, str]]:
+    tsv = func.to_tsvector("english", Chunk.content)
+    tsq = func.plainto_tsquery("english", query)
+    stmt = (
+        select(Chunk.id, Chunk.content)
+        .where(Chunk.corpus_id == corpus_id, tsv.op("@@")(tsq))
+        .order_by(func.ts_rank(tsv, tsq).desc())
+        .limit(k)
+    )
+    return [(row.id, row.content) for row in (await session.execute(stmt)).all()]
+
+
+def reciprocal_rank_fusion(
+    ranked_lists: list[list[uuid.UUID]], k: int
+) -> dict[uuid.UUID, float]:
+    """RRF: an item's score is the sum of 1/(k + rank) across the lists it
+    appears in. Combines vector and lexical rankings without tuning weights."""
+    scores: dict[uuid.UUID, float] = {}
+    for ranked in ranked_lists:
+        for rank, item in enumerate(ranked):
+            scores[item] = scores.get(item, 0.0) + 1.0 / (k + rank)
+    return scores
+
+
 async def hybrid_search(
     session: AsyncSession,
     corpus_id: uuid.UUID,
@@ -83,5 +109,13 @@ async def hybrid_search(
     settings: Settings,
 ) -> list[RetrievedChunk]:
     query_vec = (await embedder.embed([query]))[0]
-    hits = await _vector_search(session, corpus_id, query_vec, settings.top_k_retrieve)
-    return [RetrievedChunk(id=cid, content=content, score=0.0) for cid, content in hits]
+    vector_hits = await _vector_search(session, corpus_id, query_vec, settings.top_k_retrieve)
+    lexical_hits = await _lexical_search(session, corpus_id, query, settings.top_k_retrieve)
+
+    content: dict[uuid.UUID, str] = {cid: text for cid, text in vector_hits + lexical_hits}
+    fused = reciprocal_rank_fusion(
+        [[cid for cid, _ in vector_hits], [cid for cid, _ in lexical_hits]],
+        settings.rrf_k,
+    )
+    ranked = sorted(fused, key=lambda cid: fused[cid], reverse=True)[: settings.top_k_retrieve]
+    return [RetrievedChunk(id=cid, content=content[cid], score=fused[cid]) for cid in ranked]
