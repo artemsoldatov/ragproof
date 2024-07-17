@@ -53,3 +53,11 @@ def cosine(a: list[float], b: list[float]) -> float:
     if na == 0.0 or nb == 0.0:
         return 0.0
     return dot / (na * nb)
+
+
+def token_overlap(query: str, doc: str) -> float:
+    q = content_tokens(query)
+    d = content_tokens(doc)
+    if not q:
+        return 0.0
+    return len(q & d) / len(q)

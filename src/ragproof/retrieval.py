@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ragproof.config import Settings
 from ragproof.models import Chunk, Document
 from ragproof.providers.embeddings import EmbeddingProvider
+from ragproof.providers.reranker import Reranker
 
 _SENTENCE = re.compile(r"[^.!?]+[.!?]?")
 
@@ -106,6 +107,7 @@ async def hybrid_search(
     corpus_id: uuid.UUID,
     query: str,
     embedder: EmbeddingProvider,
+    reranker: Reranker,
     settings: Settings,
 ) -> list[RetrievedChunk]:
     query_vec = (await embedder.embed([query]))[0]
@@ -117,5 +119,15 @@ async def hybrid_search(
         [[cid for cid, _ in vector_hits], [cid for cid, _ in lexical_hits]],
         settings.rrf_k,
     )
-    ranked = sorted(fused, key=lambda cid: fused[cid], reverse=True)[: settings.top_k_retrieve]
-    return [RetrievedChunk(id=cid, content=content[cid], score=fused[cid]) for cid in ranked]
+    candidates = sorted(fused, key=lambda cid: fused[cid], reverse=True)[: settings.top_k_retrieve]
+    if not candidates:
+        return []
+
+    # second stage: rerank the fused candidates and keep the top few
+    docs = [content[cid] for cid in candidates]
+    rerank_scores = await reranker.scores(query, docs)
+    ranked = sorted(zip(candidates, rerank_scores, strict=True), key=lambda p: p[1], reverse=True)
+    return [
+        RetrievedChunk(id=cid, content=content[cid], score=score)
+        for cid, score in ranked[: settings.top_k_rerank]
+    ]
