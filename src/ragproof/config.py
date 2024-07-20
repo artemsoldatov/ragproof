@@ -19,6 +19,10 @@ class Settings(BaseSettings):
     # to emit the same dimension (text-embedding-3-* support a `dimensions` arg)
     embedding_dim: int = 256
 
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_api_key: str | None = None
+    embedding_model: str = "text-embedding-3-small"
+
     rrf_k: int = 60
     top_k_retrieve: int = 20
     top_k_rerank: int = 5
