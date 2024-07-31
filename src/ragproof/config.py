@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     openai_base_url: str = "https://api.openai.com/v1"
     openai_api_key: str | None = None
     embedding_model: str = "text-embedding-3-small"
+    llm_model: str = "gpt-4o-mini"
 
     rrf_k: int = 60
     top_k_retrieve: int = 20
