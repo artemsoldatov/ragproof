@@ -1,18 +1,26 @@
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-
-from fastapi import FastAPI, HTTPException
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, FastAPI, HTTPException
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ragproof.db import dispose_db, get_session, init_db
-from ragproof.models import Corpus
-from ragproof.schemas import CorpusCreated, CreateCorpus
+from ragproof.deps import get_embedder
+from ragproof.models import Chunk, Corpus
+from ragproof.providers.embeddings import EmbeddingProvider
+from ragproof.retrieval import ingest_document
+from ragproof.schemas import (
+    CorpusCreated,
+    CreateCorpus,
+    DocumentIngested,
+    IngestDocument,
+)
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
+EmbedderDep = Annotated[EmbeddingProvider, Depends(get_embedder)]
 
 
 @asynccontextmanager
@@ -44,6 +52,24 @@ def create_app() -> FastAPI:
         session.add(corpus)
         await session.commit()
         return CorpusCreated(id=corpus.id)
+
+    @app.post("/corpora/{corpus_id}/documents", status_code=201)
+    async def ingest(
+        corpus_id: uuid.UUID,
+        body: IngestDocument,
+        session: SessionDep,
+        embedder: EmbedderDep,
+    ) -> DocumentIngested:
+        corpus = (
+            await session.execute(select(Corpus).where(Corpus.id == corpus_id))
+        ).scalar_one_or_none()
+        if corpus is None:
+            raise HTTPException(status_code=404, detail="corpus not found")
+        document = await ingest_document(session, corpus_id, body.source, body.text, embedder)
+        count = await session.scalar(
+            select(func.count()).select_from(Chunk).where(Chunk.document_id == document.id)
+        )
+        return DocumentIngested(document_id=document.id, chunks=count or 0)
 
     return app
 
