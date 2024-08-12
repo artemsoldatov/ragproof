@@ -3,16 +3,22 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ragproof.answers import AnswerService
 from ragproof.db import dispose_db, get_session, init_db
-from ragproof.deps import get_embedder
+from ragproof.deps import get_answer_service, get_embedder
+from ragproof.metrics import ask_latency, questions_total, refusals_total
 from ragproof.models import Chunk, Corpus
 from ragproof.providers.embeddings import EmbeddingProvider
 from ragproof.retrieval import ingest_document
 from ragproof.schemas import (
+    AnswerResponse,
+    AskRequest,
+    CitationOut,
     CorpusCreated,
     CreateCorpus,
     DocumentIngested,
@@ -20,6 +26,7 @@ from ragproof.schemas import (
 )
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
+ServiceDep = Annotated[AnswerService, Depends(get_answer_service)]
 EmbedderDep = Annotated[EmbeddingProvider, Depends(get_embedder)]
 
 
@@ -46,6 +53,10 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=503, detail="db down") from exc
         return {"status": "ok", "db": "up"}
 
+    @app.get("/metrics")
+    async def metrics() -> Response:
+        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
     @app.post("/corpora", status_code=201)
     async def create_corpus(body: CreateCorpus, session: SessionDep) -> CorpusCreated:
         corpus = Corpus(name=body.name)
@@ -70,6 +81,28 @@ def create_app() -> FastAPI:
             select(func.count()).select_from(Chunk).where(Chunk.document_id == document.id)
         )
         return DocumentIngested(document_id=document.id, chunks=count or 0)
+
+    @app.post("/corpora/{corpus_id}/ask")
+    async def ask(
+        corpus_id: uuid.UUID,
+        body: AskRequest,
+        session: SessionDep,
+        service: ServiceDep,
+    ) -> AnswerResponse:
+        questions_total.inc()
+        with ask_latency.time():
+            outcome = await service.answer(session, corpus_id, body.question)
+        if outcome.refused and outcome.reason is not None:
+            refusals_total.labels(reason=outcome.reason).inc()
+        return AnswerResponse(
+            answer=outcome.answer,
+            refused=outcome.refused,
+            grounded=outcome.grounded,
+            reason=outcome.reason,
+            citations=[
+                CitationOut(chunk_id=c.chunk_id, snippet=c.snippet) for c in outcome.citations
+            ],
+        )
 
     return app
 
