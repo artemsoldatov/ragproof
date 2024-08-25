@@ -20,6 +20,7 @@ dependencies = [
 dev = [
     "pytest>=8.2.2",
     "pytest-asyncio>=0.23.7",
+    "testcontainers>=4.6.0",
 ]
 
 [build-system]
