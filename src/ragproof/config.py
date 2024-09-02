@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     top_k_rerank: int = 5
     # ANN always returns neighbours; below this rerank score we treat retrieval
     # as "nothing relevant" and refuse instead of answering from noise
-    min_relevance_score: float = 0.05
+    min_relevance_score: float = 0.1
     faithfulness_min: float = 0.9
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
